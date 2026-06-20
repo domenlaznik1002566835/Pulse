@@ -1,6 +1,11 @@
 // composeApp/src/jvmMain/kotlin/com/pulse/app/dnd/DndMenuScreen.kt
 package com.pulse.app.dnd
 
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -136,6 +141,8 @@ data class DndCharacter(
     val activeDirectives: String = "",
     val timeline: List<TimelineEvent> = emptyList(),
     val factions: List<FactionItem> = emptyList(),
+
+    val campaignData: CampaignData = CampaignData()
 )
 
 data class TimelineEvent(
@@ -151,6 +158,33 @@ data class FactionItem(
     val affinity: Float = 0f, // Range: -100f (Hostile) to 100f (Allied)
     val notes: String = "",
     val isEditing: Boolean = false
+)
+
+// --- CAMPAIGN & MAP DATA MODELS ---
+data class CampaignNote(val id: String = java.util.UUID.randomUUID().toString(), val title: String = "", val content: String = "", val category: String = "NPC", val isEditing: Boolean = false)
+data class Quest(val id: String = java.util.UUID.randomUUID().toString(), val title: String = "", val details: String = "", val isCompleted: Boolean = false, val isEditing: Boolean = false)
+
+// UPGRADED: Now stores a list of points for smooth freehand drawing
+data class MapPath(val id: String = java.util.UUID.randomUUID().toString(), val points: List<Offset>, val color: Color = Color.Cyan, val width: Float = 3f)
+
+data class MapPin(val id: String = java.util.UUID.randomUUID().toString(), val position: Offset, val title: String = "New Intel", val details: String = "", val color: Color = Color.Yellow, val isEditing: Boolean = false)
+
+data class TacticalMapData(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String = "Sector Alpha",
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val zoom: Float = 1f,
+    val imagePath: String = "",
+    val paths: List<MapPath> = emptyList(), // REPLACED 'lines' with 'paths'
+    val pins: List<MapPin> = emptyList()
+)
+
+data class CampaignData(
+    val mainObjective: String = "",
+    val quests: List<Quest> = emptyList(),
+    val notes: List<CampaignNote> = emptyList(),
+    val maps: List<TacticalMapData> = listOf(TacticalMapData())
 )
 
 object CharacterDatabase {

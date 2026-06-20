@@ -1,6 +1,23 @@
 // composeApp/src/jvmMain/kotlin/com/pulse/app/dnd/DndCharacterSheet.kt
 package com.pulse.app.dnd
 
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.graphics.TransformOrigin
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import org.jetbrains.skia.Image
+import kotlin.math.roundToInt
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusable
@@ -153,7 +170,7 @@ fun CharacterCreationView(accentColor: Color, onCancel: () -> Unit, onCreated: (
 @Composable
 fun CharacterDashboardView(char: DndCharacter, accentColor: Color, onExit: () -> Unit, onOpenRoller: () -> Unit) {
     var selectedTab by remember { mutableStateOf(0) }
-    val tabs = listOf("STATS", "BATTLE & MAGIC", "INVENTORY", "LORE & CHRONICLE")
+    val tabs = listOf("STATS", "BATTLE & MAGIC", "INVENTORY", "LORE", "CAMPAIGN MAP")
     var isLoaded by remember { mutableStateOf(false) }
 
     // NEW: Focus requester to capture keyboard shortcuts immediately
@@ -259,6 +276,8 @@ fun CharacterDashboardView(char: DndCharacter, accentColor: Color, onExit: () ->
                         1 -> CombatAndMagicTab(char, accentColor, triggerAnim)
                         2 -> InventoryLoreTab(char, accentColor)
                         3 -> LoreAndChronicleTab(char, accentColor, triggerAnim)
+                        // ADD THIS LINE:
+                        4 -> CampaignAndMapTab(char, accentColor)
                     }
                 }
             }
@@ -1682,5 +1701,481 @@ fun WireframeDie(type: DiceType, color: Color) {
                 drawPath(p, color, style = stroke)
             }
         }
+    }
+}
+
+// --------------------------------------------------------------------------------------
+// TAB 4: CAMPAIGN & TACTICAL MAP
+// --------------------------------------------------------------------------------------
+
+enum class MapTool { PAN, DRAW_LINE, ERASE, PIN }
+
+@Composable
+fun CampaignAndMapTab(char: DndCharacter, accentColor: Color) {
+    val leftScrollState = rememberScrollState()
+    var activeMapIndex by remember { mutableStateOf(0) }
+
+    // Safety check to ensure we don't crash if maps are deleted
+    if (activeMapIndex >= char.campaignData.maps.size) { activeMapIndex = 0 }
+    val currentMap = char.campaignData.maps.getOrNull(activeMapIndex)
+
+    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+
+        // LEFT COLUMN: Objectives & Notes
+        Column(modifier = Modifier.weight(0.8f).verticalScroll(leftScrollState).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SectionHeader("PRIMARY DIRECTIVE", accentColor)
+            AutoExpandingTextArea("Main Campaign Objective", char.campaignData.mainObjective, "WHAT IS THE ULTIMATE GOAL?", Modifier.fillMaxWidth()) {
+                CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(mainObjective = it)))
+            }
+
+            SectionHeader("ACTIVE QUESTS", Color.White)
+            char.campaignData.quests.forEachIndexed { index, quest -> QuestRow(quest, index, char, accentColor) }
+            AddRowButton("+ ADD QUEST", accentColor) {
+                val list = char.campaignData.quests.toMutableList(); list.add(Quest(isEditing = true))
+                CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = list)))
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            SectionHeader("INTEL LOGS", Color.White)
+            char.campaignData.notes.forEachIndexed { index, note -> NoteRow(note, index, char, accentColor) }
+            AddRowButton("+ ADD INTEL", accentColor) {
+                val list = char.campaignData.notes.toMutableList(); list.add(CampaignNote(isEditing = true))
+                CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = list)))
+            }
+            Spacer(modifier = Modifier.height(40.dp))
+        }
+
+        // RIGHT COLUMN: The Map Engine & Selector
+        Column(modifier = Modifier.weight(1.5f).fillMaxHeight()) {
+
+            // MAP TABS / SELECTOR
+            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                char.campaignData.maps.forEachIndexed { index, map ->
+                    val isActive = index == activeMapIndex
+                    val bgColor = if (isActive) accentColor.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f)
+                    val borderColor = if (isActive) accentColor else Color.White.copy(alpha = 0.1f)
+                    Box(modifier = Modifier.background(bgColor, RoundedCornerShape(4.dp)).border(1.dp, borderColor, RoundedCornerShape(4.dp)).clickable { activeMapIndex = index }.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text(map.name.ifEmpty { "Unnamed Map" }, color = if (isActive) Color.White else TextFaded, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    }
+                }
+                Box(modifier = Modifier.background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(4.dp)).clickable {
+                    val newMaps = char.campaignData.maps.toMutableList()
+                    newMaps.add(TacticalMapData(name = "MAP 0${newMaps.size + 1}"))
+                    CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(maps = newMaps)))
+                    activeMapIndex = newMaps.size - 1
+                }.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("+ NEW MAP", color = Color.White.copy(alpha = 0.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                }
+            }
+
+            // THE MAP
+            if (currentMap != null) {
+                TacticalMapModule(
+                    mapData = currentMap,
+                    accentColor = accentColor,
+                    onUpdateMap = { updatedMap ->
+                        val maps = char.campaignData.maps.toMutableList()
+                        val idx = maps.indexOfFirst { it.id == updatedMap.id }
+                        if (idx != -1) {
+                            maps[idx] = updatedMap
+                            CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(maps = maps)))
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun QuestRow(quest: Quest, index: Int, char: DndCharacter, accentColor: Color) {
+    var expanded by remember { mutableStateOf(quest.isEditing) }
+    val bgColor by animateColorAsState(if (quest.isCompleted) Color.White.copy(alpha = 0.02f) else Color.White.copy(alpha = 0.05f))
+    val lineColor = if (quest.isCompleted) TextFaded else accentColor
+
+    Column(modifier = Modifier.fillMaxWidth().background(bgColor, RoundedCornerShape(6.dp)).border(1.dp, Color.White.copy(alpha=0.05f), RoundedCornerShape(6.dp)).padding(12.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { expanded = !expanded }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DiamondProficiencyToggle(quest.isCompleted, accentColor) {
+                val l = char.campaignData.quests.toMutableList(); l[index] = quest.copy(isCompleted = it)
+                CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = l)))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            if (quest.isEditing) {
+                BasicTextField(value = quest.title, onValueChange = { val l = char.campaignData.quests.toMutableList(); l[index] = quest.copy(title = it); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = l))) }, textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold), cursorBrush = SolidColor(Color.White), modifier = Modifier.weight(1f), decorationBox = { inner -> Box{ if(quest.title.isEmpty()) Text("Quest Title...", color=TextFaded); inner() } })
+            } else {
+                Text(quest.title.ifEmpty { "Unknown Quest" }, color = if(quest.isCompleted) TextFaded else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textDecoration = if(quest.isCompleted) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
+            }
+            Icon(if (quest.isEditing) Icons.Default.ArrowBack else Icons.Default.Edit, null, tint = TextFaded, modifier = Modifier.size(16.dp).clickable { val l = char.campaignData.quests.toMutableList(); l[index] = quest.copy(isEditing = !quest.isEditing); expanded = true; CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = l))) })
+            if(quest.isEditing) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(modifier = Modifier.size(20.dp).clip(CircleShape).clickable { val l = char.campaignData.quests.toMutableList(); l.removeAt(index); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = l))) }, contentAlignment = Alignment.Center) { PerfectX(Color.White.copy(alpha = 0.3f)) }
+            }
+        }
+
+        AnimatedVisibility(visible = expanded || quest.isEditing) {
+            Column(modifier = Modifier.padding(top = 12.dp, start = 28.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(lineColor.copy(alpha = 0.2f)).padding(bottom = 8.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+                if (quest.isEditing) {
+                    BasicTextField(value = quest.details, onValueChange = { val l = char.campaignData.quests.toMutableList(); l[index] = quest.copy(details = it); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(quests = l))) }, textStyle = TextStyle(color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 18.sp), cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 40.dp))
+                } else {
+                    Text(quest.details.ifEmpty { "No specific details logged." }, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoteRow(note: CampaignNote, index: Int, char: DndCharacter, accentColor: Color) {
+    var expanded by remember { mutableStateOf(note.isEditing) }
+    Column(modifier = Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.03f), RoundedCornerShape(6.dp)).border(1.dp, Color.White.copy(alpha=0.05f), RoundedCornerShape(6.dp)).padding(12.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { expanded = !expanded }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.background(Color.Black.copy(alpha=0.3f), CutCornerShape(4.dp)).border(1.dp, Color.White.copy(alpha=0.1f), CutCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                if (note.isEditing) {
+                    BasicTextField(value = note.category, onValueChange = { val l = char.campaignData.notes.toMutableList(); l[index] = note.copy(category = it.take(8).uppercase()); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = l))) }, textStyle = TextStyle(color = Color.Cyan, fontSize = 9.sp, fontWeight = FontWeight.Black), cursorBrush = SolidColor(Color.Cyan), modifier = Modifier.width(50.dp))
+                } else {
+                    Text(note.category, color = Color.Cyan, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            if (note.isEditing) {
+                BasicTextField(value = note.title, onValueChange = { val l = char.campaignData.notes.toMutableList(); l[index] = note.copy(title = it); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = l))) }, textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold), cursorBrush = SolidColor(Color.White), modifier = Modifier.weight(1f), decorationBox = { inner -> Box{ if(note.title.isEmpty()) Text("Subject...", color=TextFaded); inner() } })
+            } else {
+                Text(note.title.ifEmpty { "Unknown Entry" }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            }
+            Icon(if (note.isEditing) Icons.Default.ArrowBack else Icons.Default.Edit, null, tint = TextFaded, modifier = Modifier.size(16.dp).clickable { val l = char.campaignData.notes.toMutableList(); l[index] = note.copy(isEditing = !note.isEditing); expanded = true; CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = l))) })
+            if(note.isEditing) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(modifier = Modifier.size(20.dp).clip(CircleShape).clickable { val l = char.campaignData.notes.toMutableList(); l.removeAt(index); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = l))) }, contentAlignment = Alignment.Center) { PerfectX(Color.White.copy(alpha = 0.3f)) }
+            }
+        }
+        AnimatedVisibility(visible = expanded || note.isEditing) {
+            Column(modifier = Modifier.padding(top = 12.dp)) {
+                if (note.isEditing) {
+                    BasicTextField(value = note.content, onValueChange = { val l = char.campaignData.notes.toMutableList(); l[index] = note.copy(content = it); CharacterDatabase.updateCharacter(char.copy(campaignData = char.campaignData.copy(notes = l))) }, textStyle = TextStyle(color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 18.sp), cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 40.dp))
+                } else {
+                    Text(note.content.ifEmpty { "Data corrupted or empty." }, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TacticalMapModule(mapData: TacticalMapData, accentColor: Color, onUpdateMap: (TacticalMapData) -> Unit) {
+    var activeTool by remember { mutableStateOf(MapTool.PAN) }
+    // DEFAULT COLOR IS NOW ACCENT (PINK)
+    var selectedColor by remember { mutableStateOf(accentColor) }
+
+    val palette = listOf(accentColor, Color.Cyan, Color.Yellow, Color(0xFF00E676), Color.White, Color(0xFFFF3D00))
+
+    // UI rendering state (Fast)
+    var localScale by remember(mapData.id) { mutableStateOf(mapData.zoom) }
+    var localOffset by remember(mapData.id) { mutableStateOf(Offset(mapData.panX, mapData.panY)) }
+    var currentFreehandPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
+
+    // Safely capture the latest state for gestures
+    val currentScale by rememberUpdatedState(localScale)
+    val currentOffset by rememberUpdatedState(localOffset)
+    val currentMapData by rememberUpdatedState(mapData)
+    val currentSelectedColor by rememberUpdatedState(selectedColor)
+
+    // Background Image loader
+    var bgImage by remember(mapData.imagePath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(mapData.imagePath) {
+        if (mapData.imagePath.isNotEmpty()) {
+            try { bgImage = Image.makeFromEncoded(File(mapData.imagePath).readBytes()).toComposeImageBitmap() }
+            catch (e: Exception) { bgImage = null }
+        } else { bgImage = null }
+    }
+
+    // PERFORMANCE FIX: Debounce database saves to stop UI lag during panning/zooming
+    LaunchedEffect(localScale, localOffset) {
+        delay(300)
+        if (localScale != mapData.zoom || localOffset.x != mapData.panX || localOffset.y != mapData.panY) {
+            onUpdateMap(mapData.copy(zoom = localScale, panX = localOffset.x, panY = localOffset.y))
+        }
+    }
+
+    val gridSize = 40f
+
+    fun screenToLogical(screenOffset: Offset): Offset {
+        return Offset((screenOffset.x - currentOffset.x) / currentScale, (screenOffset.y - currentOffset.y) / currentScale)
+    }
+
+    // Advanced math to see if a swipe hit a freehand path segment
+    fun isPointNearPath(pt: Offset, path: MapPath, threshold: Float): Boolean {
+        for (i in 0 until path.points.size - 1) {
+            val start = path.points[i]
+            val end = path.points[i+1]
+            val l2 = (end.x - start.x) * (end.x - start.x) + (end.y - start.y) * (end.y - start.y)
+            var t = if (l2 == 0f) 0f else ((pt.x - start.x) * (end.x - start.x) + (pt.y - start.y) * (end.y - start.y)) / l2
+            t = t.coerceIn(0f, 1f)
+            val projX = start.x + t * (end.x - start.x)
+            val projY = start.y + t * (end.y - start.y)
+            val dist = kotlin.math.sqrt((pt.x - projX)*(pt.x - projX) + (pt.y - projY)*(pt.y - projY))
+            if (dist < threshold) return true
+        }
+        return false
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f), RoundedCornerShape(8.dp)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp))) {
+
+        // TOP BAR
+        Column(modifier = Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.02f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).padding(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                BasicTextField(value = mapData.name, onValueChange = { onUpdateMap(mapData.copy(name = it)) }, textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp), cursorBrush = SolidColor(Color.White), modifier = Modifier.width(150.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MapToolButton("PAN", activeTool == MapTool.PAN, accentColor) { activeTool = MapTool.PAN }
+                    MapToolButton("DRAW", activeTool == MapTool.DRAW_LINE, selectedColor) { activeTool = MapTool.DRAW_LINE }
+                    MapToolButton("ERASE", activeTool == MapTool.ERASE, Color(0xFFFF4444)) { activeTool = MapTool.ERASE }
+                    MapToolButton("PIN", activeTool == MapTool.PIN, selectedColor) { activeTool = MapTool.PIN }
+                }
+            }
+
+            // TOOL OPTIONS & COLORS
+            Row(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (activeTool == MapTool.DRAW_LINE || activeTool == MapTool.PIN) {
+                        Text("COLOR:", fontSize = 9.sp, color = TextFaded, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            palette.forEach { col ->
+                                val isSel = selectedColor == col
+                                Box(modifier = Modifier.size(20.dp).background(col.copy(alpha = if(isSel) 1f else 0.5f), CircleShape).border(if(isSel) 2.dp else 1.dp, if(isSel) Color.White else Color.White.copy(alpha=0.3f), CircleShape).clickable { selectedColor = col }, contentAlignment = Alignment.Center) {
+                                    if (isSel) Box(modifier = Modifier.size(8.dp).background(Color.Black.copy(alpha=0.4f), CircleShape))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(modifier = Modifier.background(Color.Black.copy(alpha=0.3f), RoundedCornerShape(4.dp)).border(1.dp, Color.White.copy(alpha=0.1f), RoundedCornerShape(4.dp))) {
+                        Box(modifier = Modifier.clickable { localScale = (localScale - 0.2f).coerceAtLeast(0.2f) }.padding(8.dp)) { Text("-", color=Color.White, fontWeight=FontWeight.Black) }
+                        Box(modifier = Modifier.padding(8.dp)) { Text("ZOOM", fontSize=9.sp, color=TextFaded) }
+                        Box(modifier = Modifier.clickable { localScale = (localScale + 0.2f).coerceAtMost(5f) }.padding(8.dp)) { Text("+", color=Color.White, fontWeight=FontWeight.Black) }
+                    }
+                    Box(modifier = Modifier.background(Color.White.copy(alpha=0.05f), RoundedCornerShape(4.dp)).border(1.dp, Color.White.copy(alpha=0.2f), RoundedCornerShape(4.dp)).clickable {
+                        val newPath = openImagePicker(); if (newPath != null) { onUpdateMap(mapData.copy(imagePath = newPath)) }
+                    }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text("IMPORT BG", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // CANVAS AREA
+        Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
+            .pointerHoverIcon(if (activeTool == MapTool.PAN) PointerIcon.Hand else PointerIcon.Default)
+            .pointerInput(mapData.id) { // Fixes zoom wheel for new maps
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val delta = event.changes.first().scrollDelta.y
+                            val zoomFactor = if (delta > 0) 0.9f else 1.1f
+                            val newScale = (currentScale * zoomFactor).coerceIn(0.2f, 5f)
+                            val scaleRatio = newScale / currentScale
+                            val centroid = event.changes.first().position
+
+                            localOffset = currentOffset + (currentOffset - centroid) * (scaleRatio - 1f)
+                            localScale = newScale
+                        }
+                    }
+                }
+            }
+            // CRITICAL FIX: mapData.id ensures switching maps resets the gesture logic completely
+            .pointerInput(activeTool, mapData.id) {
+                if (activeTool == MapTool.PAN) {
+                    detectTransformGestures { centroid: Offset, pan: Offset, zoom: Float, _ ->
+                        val newScale = (currentScale * zoom).coerceIn(0.2f, 5f)
+                        val scaleRatio = newScale / currentScale
+                        // Added * 1.5f for faster panning
+                        val speedAdjustedPan = Offset(pan.x * 1.5f, pan.y * 1.5f)
+
+                        localOffset = currentOffset + speedAdjustedPan + (currentOffset - centroid) * (scaleRatio - 1f)
+                        localScale = newScale
+                    }
+                } else if (activeTool == MapTool.DRAW_LINE) {
+                    detectDragGestures(
+                        onDragStart = { rawStart: Offset -> currentFreehandPath = listOf(screenToLogical(rawStart)) },
+                        onDrag = { change: PointerInputChange, _: Offset ->
+                            val newPoint = screenToLogical(change.position)
+                            currentFreehandPath = currentFreehandPath + newPoint
+                        },
+                        onDragEnd = {
+                            if (currentFreehandPath.size > 1) {
+                                val newPath = MapPath(points = currentFreehandPath, color = currentSelectedColor)
+                                onUpdateMap(currentMapData.copy(paths = currentMapData.paths + newPath))
+                            }
+                            currentFreehandPath = emptyList()
+                        }
+                    )
+                } else if (activeTool == MapTool.ERASE) {
+                    // SWIPE TO ERASE
+                    detectDragGestures { change, _ ->
+                        val logTap = screenToLogical(change.position)
+                        val eraseThreshold = 25f / currentScale
+                        // Only erases paths, totally ignores pins for safety!
+                        val updatedPaths = currentMapData.paths.filterNot { isPointNearPath(logTap, it, eraseThreshold) }
+                        if (updatedPaths.size != currentMapData.paths.size) {
+                            onUpdateMap(currentMapData.copy(paths = updatedPaths))
+                        }
+                    }
+                } else if (activeTool == MapTool.PIN) {
+                    detectTapGestures(onTap = { tap: Offset ->
+                        val logTap = screenToLogical(tap)
+                        val newPin = MapPin(position = logTap, color = currentSelectedColor, isEditing = true)
+                        onUpdateMap(currentMapData.copy(pins = currentMapData.pins + newPin))
+                        activeTool = MapTool.PAN
+                    })
+                }
+            }
+        ) {
+
+            Canvas(modifier = Modifier.fillMaxSize().graphicsLayer(
+                scaleX = localScale, scaleY = localScale,
+                translationX = localOffset.x, translationY = localOffset.y,
+                transformOrigin = TransformOrigin(0f, 0f)
+            )) {
+
+                bgImage?.let { bmp -> drawImage(image = bmp, topLeft = Offset.Zero) }
+
+                val startX = ((-localOffset.x) / localScale / gridSize).toInt() - 2
+                val startY = ((-localOffset.y) / localScale / gridSize).toInt() - 2
+                for (i in 0..50) {
+                    val lx = (startX + i) * gridSize
+                    val ly = (startY + i) * gridSize
+                    drawLine(Color.White.copy(alpha = 0.05f), Offset(lx, -10000f), Offset(lx, 10000f), 1f/localScale)
+                    drawLine(Color.White.copy(alpha = 0.05f), Offset(-10000f, ly), Offset(10000f, ly), 1f/localScale)
+                }
+
+                // Smoothly draw saved paths
+                mapData.paths.forEach { path ->
+                    for (i in 0 until path.points.size - 1) {
+                        drawLine(path.color, path.points[i], path.points[i+1], path.width.dp.toPx() / localScale, StrokeCap.Round)
+                    }
+                }
+
+                // Draw active drawing path
+                if (currentFreehandPath.size > 1) {
+                    for (i in 0 until currentFreehandPath.size - 1) {
+                        drawLine(selectedColor.copy(alpha=0.7f), currentFreehandPath[i], currentFreehandPath[i+1], 3.dp.toPx() / localScale, StrokeCap.Round)
+                    }
+                }
+            }
+
+            mapData.pins.forEach { pin ->
+                val screenX = (pin.position.x * localScale) + localOffset.x
+                val screenY = (pin.position.y * localScale) + localOffset.y
+
+                Box(modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(screenX.toInt() - 12.dp.toPx().toInt(), screenY.toInt() - 12.dp.toPx().toInt()) }) {
+                    TacticalPinView(pin, onUpdate = { newPin ->
+                        val newPins = mapData.pins.toMutableList()
+                        val i = newPins.indexOfFirst{ it.id == pin.id }
+                        if (i != -1) { newPins[i] = newPin; onUpdateMap(mapData.copy(pins = newPins)) }
+                    }, onDelete = {
+                        val newPins = mapData.pins.filterNot { it.id == pin.id }
+                        onUpdateMap(mapData.copy(pins = newPins))
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TacticalPinView(pin: MapPin, onUpdate: (MapPin) -> Unit, onDelete: () -> Unit) {
+    var showPopup by remember { mutableStateOf(pin.isEditing) }
+    var confirmDelete by remember { mutableStateOf(false) } // DELETE SAFETY STATE
+
+    val infiniteTransition = rememberInfiniteTransition()
+    val pulseScale by infiniteTransition.animateFloat(initialValue = 1f, targetValue = 2.5f, animationSpec = infiniteRepeatable(tween(1000), RepeatMode.Restart))
+    val pulseAlpha by infiniteTransition.animateFloat(initialValue = 0.8f, targetValue = 0f, animationSpec = infiniteRepeatable(tween(1000), RepeatMode.Restart))
+
+    Box(modifier = Modifier.wrapContentSize()) {
+
+        Box(modifier = Modifier.size(24.dp).clickable { showPopup = !showPopup; confirmDelete = false }, contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(16.dp).scale(pulseScale).border(1.dp, pin.color.copy(alpha = pulseAlpha), CircleShape))
+            Box(modifier = Modifier.size(8.dp).background(pin.color, CircleShape).border(1.dp, Color.Black, CircleShape))
+        }
+
+        AnimatedVisibility(visible = showPopup, modifier = Modifier.padding(start = 24.dp, top = 24.dp).width(200.dp).zIndex(10f)) {
+            Column(modifier = Modifier.background(Color.Black.copy(alpha = 0.9f), CutCornerShape(topEnd = 8.dp, bottomStart = 8.dp)).border(1.dp, pin.color.copy(alpha=0.5f), CutCornerShape(topEnd = 8.dp, bottomStart = 8.dp)).padding(12.dp)) {
+
+                if (confirmDelete) {
+                    // SAFETY DIALOG
+                    Text("DELETE PIN?", color = Color(0xFFFF4444), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.background(Color.White.copy(alpha=0.1f), RoundedCornerShape(4.dp)).clickable { confirmDelete = false }.padding(horizontal = 12.dp, vertical = 4.dp)) { Text("NO", fontSize = 10.sp, color = Color.White) }
+                        Box(modifier = Modifier.background(Color(0xFFFF4444).copy(alpha=0.3f), RoundedCornerShape(4.dp)).border(1.dp, Color(0xFFFF4444), RoundedCornerShape(4.dp)).clickable { onDelete() }.padding(horizontal = 12.dp, vertical = 4.dp)) { Text("YES", fontSize = 10.sp, color = Color(0xFFFF4444), fontWeight = FontWeight.Bold) }
+                    }
+                } else {
+                    // STANDARD VIEW
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                        if (pin.isEditing) {
+                            BasicTextField(value = pin.title, onValueChange = { onUpdate(pin.copy(title = it)) }, textStyle = TextStyle(color = pin.color, fontSize = 12.sp, fontWeight = FontWeight.Bold), cursorBrush = SolidColor(pin.color), modifier = Modifier.weight(1f))
+                        } else {
+                            Text(pin.title, color = pin.color, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(if(pin.isEditing) Icons.Default.ArrowBack else Icons.Default.Edit, null, tint = TextFaded, modifier = Modifier.size(14.dp).clickable { onUpdate(pin.copy(isEditing = !pin.isEditing)) })
+                            if (pin.isEditing) {
+                                Box(modifier = Modifier.size(14.dp).clip(CircleShape).clickable { confirmDelete = true }, contentAlignment = Alignment.Center) { PerfectX(Color(0xFFFF4444)) }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha=0.2f)).padding(vertical = 4.dp))
+
+                    if (pin.isEditing) {
+                        BasicTextField(value = pin.details, onValueChange = { onUpdate(pin.copy(details = it)) }, textStyle = TextStyle(color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp), cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 30.dp), decorationBox = { inner -> Box{ if(pin.details.isEmpty()) Text("Notes...", color=TextFaded, fontSize=10.sp); inner() } })
+                    } else {
+                        if (pin.details.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(pin.details, color = Color.White.copy(alpha=0.8f), fontSize = 10.sp, lineHeight = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MapToolButton(label: String, isActive: Boolean, activeColor: Color, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val isHovered by src.collectIsHoveredAsState()
+    val bgColor by animateColorAsState(if(isActive) activeColor.copy(alpha=0.2f) else if(isHovered) Color.White.copy(alpha=0.1f) else Color.Transparent)
+    val borderColor by animateColorAsState(if(isActive) activeColor else if(isHovered) Color.White.copy(alpha=0.3f) else Color.White.copy(alpha=0.1f))
+
+    Box(modifier = Modifier.background(bgColor, RoundedCornerShape(4.dp)).border(1.dp, borderColor, RoundedCornerShape(4.dp)).hoverable(src).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Text(label, fontSize = 9.sp, fontWeight = FontWeight.Black, color = if(isActive) activeColor else Color.White.copy(alpha = 0.7f), letterSpacing = 1.sp)
+    }
+}
+
+// Place this at the VERY BOTTOM of DndCharacterSheet.kt, outside of any composables!
+fun openImagePicker(): String? {
+    // 1. Create the native OS file dialog
+    val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Select Map Image", java.awt.FileDialog.LOAD)
+
+    // 2. Set the file filter
+    dialog.file = "*.png;*.jpg;*.jpeg"
+    dialog.isVisible = true
+
+    // 3. Safely grab the results and force them to be Strings
+    val file = dialog.file as? String
+    val dir = dialog.directory as? String
+
+    // 4. Return the combined absolute path
+    return if (file != null && dir != null) {
+        java.io.File(dir, file).absolutePath
+    } else {
+        null
     }
 }
